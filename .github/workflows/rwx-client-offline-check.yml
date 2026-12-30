@@ -1,0 +1,90 @@
+name: NetBird X candidate offline compatibility
+on:
+  push:
+    branches: ['candidate/rwx-netbird-fork-build-89700ee']
+    paths: ['.github/workflows/rwx-client-offline-check.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  offline:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact candidate source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 89700ee97a9bfa7c8ab9b8ea953b0a028834d7f5
+          path: source
+          persist-credentials: false
+      - name: Retrieve exact artifact from successful build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: netbird-x-candidate-89700ee-linux-amd64
+          run-id: 52746511341
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Offline commands and fixed-origin compatibility evidence
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git -C source rev-parse HEAD)" = 89700ee97a9bfa7c8ab9b8ea953b0a028834d7f5
+          b="$PWD/candidate/netbird-x-candidate-amd64"
+          printf '%s  %s\n' 47ca82ae0357d3f7e0ae7c4520d4b18d9d7bd59f8f6c624288cf063c093d5358 "$b" | sha256sum -c
+          chmod 700 "$b"
+          mkdir -p "$RUNNER_TEMP/rwx-home" "$RUNNER_TEMP/rwx-check"
+          chmod 700 "$RUNNER_TEMP/rwx-home"
+          out="$RUNNER_TEMP/rwx-check"
+          check() {
+            local name="$1"; shift
+            sudo unshare --net -- runuser -u "$(id -un)" -- env -i HOME="$RUNNER_TEMP/rwx-home" XDG_CONFIG_HOME="$RUNNER_TEMP/rwx-home" PATH=/usr/bin:/bin timeout 15 "$b" "$@" > "$out/$name.txt" 2>&1
+          }
+          check version version
+          check root --help
+          check service-run service run --help
+          check up up --help
+          check status status --help
+          check down down --help
+          cat "$out/version.txt"
+          echo OFFLINE_HELP_COMMANDS_PASS
+          # Only check CLI metadata. Never start, install, join, change routing or register peers.
+          python3 - "$out" <<'PY'
+          import sys, re
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          spec={'root':['daemon-addr','log-file'],'service-run':['config'],'status':['json'],'up':['setup-key-file','hostname','management-url','force-relay','allow-remote-jobs','disable-dns','disable-client-routes','disable-server-routes','disable-firewall','disable-ipv6']}
+          missing=[]
+          for command,flags in spec.items():
+            text=(p/(command+'.txt')).read_text()
+            for flag in flags:
+              present=bool(re.search(r'(?<![\w-])--'+re.escape(flag)+r'(?![\w-])',text))
+              print('CLI_FLAG',command,flag,'DOCUMENTED' if present else 'NOT_IN_HELP')
+              if not present: missing.append(command+':'+flag)
+          print('RC11_CLI_HELP_ABSENT_COUNT',len(missing))
+          (p/'cli-help-missing.txt').write_text('\n'.join(missing)+'\n')
+          PY
+          # A new upstream-derived binary cannot replace the customized fixed-origin
+          # artifact merely because ordinary CLI commands exist.
+          if git -C source grep -n -F 'RWX_NB_FIXED_HOST' -- '*.go' > "$out/fixed-host.txt"; then
+            echo FIXED_HOST_SOURCE_MARKER_PRESENT_REQUIRES_INDEPENDENT_REVIEW
+          else
+            rc=$?
+            test "$rc" -eq 1
+            echo FIXED_HOST_SOURCE_MARKER_ABSENT
+          fi
+          if git -C source grep -n -F 'RWX_NB_FIXED_IP' -- '*.go' > "$out/fixed-ip.txt"; then
+            echo FIXED_IP_SOURCE_MARKER_PRESENT_REQUIRES_INDEPENDENT_REVIEW
+          else
+            rc=$?
+            test "$rc" -eq 1
+            echo FIXED_IP_SOURCE_MARKER_ABSENT
+          fi
+          echo NO_SERVICE_ACTIVATION_OR_ENROLLMENT_PERFORMED
+      - name: Retain compatibility evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: netbird-x-candidate-89700ee-offline-check
+          path: ${{ runner.temp }}/rwx-check/
+          if-no-files-found: warn
+          retention-days: 7
