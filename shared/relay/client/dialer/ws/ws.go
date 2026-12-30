@@ -13,10 +13,10 @@ import (
 	"github.com/netbirdio/websocket"
 	log "github.com/sirupsen/logrus"
 
-	nbnet "github.com/netbirdio/netbird/client/net"
 	"github.com/netbirdio/netbird/client/net/connectproxy"
 	"github.com/netbirdio/netbird/shared/relay"
 	"github.com/netbirdio/netbird/shared/relay/client/dialer"
+	"github.com/netbirdio/netbird/shared/rwxorigin"
 	"github.com/netbirdio/netbird/util/embeddedroots"
 )
 
@@ -28,6 +28,12 @@ func (d Dialer) Protocol() string {
 }
 
 func (d Dialer) Dial(ctx context.Context, address, serverName string) (dialer.Conn, error) {
+	if connectproxy.Configured() { return nil, errors.New("fixed-origin proof does not support a configured proxy") }
+	policy, err := rwxorigin.FromEnvironment()
+	if err != nil { return nil, err }
+	if err := policy.CheckRelay(address, serverName); err != nil { return nil, err }
+	address = "rels://" + policy.Authority()
+	serverName = policy.Host()
 	wsURL, err := prepareURL(address)
 	if err != nil {
 		return nil, err
@@ -40,6 +46,7 @@ func (d Dialer) Dial(ctx context.Context, address, serverName string) (dialer.Co
 
 	var underlying net.Conn
 	opts := createDialOptions(serverName, host, &underlying)
+	opts.HTTPClient = httpClientNbDialer(serverName, &underlying)
 
 	wsConn, resp, err := websocket.Dial(ctx, wsURL, opts)
 	if err != nil {
@@ -104,7 +111,7 @@ func requestHost(wsURL, serverName string) (string, error) {
 // underlyingOut, when non-nil, is populated with the raw conn from the
 // transport's DialContext so the caller can read its RemoteAddr.
 func httpClientNbDialer(serverName string, underlyingOut *net.Conn) *http.Client {
-	customDialer := nbnet.NewDialer()
+	policy, policyErr := rwxorigin.FromEnvironment()
 
 	certPool, err := x509.SystemCertPool()
 	if err != nil || certPool == nil {
@@ -115,11 +122,15 @@ func httpClientNbDialer(serverName string, underlyingOut *net.Conn) *http.Client
 	tlsClientConfig := &tls.Config{
 		RootCAs:    certPool,
 		ServerName: serverName,
+		MinVersion: tls.VersionTLS12,
 	}
 
 	customTransport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			c, err := connectproxy.DialContext(ctx, customDialer.DialContext, network, addr)
+			if policyErr != nil { return nil, policyErr }
+			if connectproxy.Configured() { return nil, errors.New("fixed-origin proof does not support a configured proxy") }
+			if serverName != policy.Host() { return nil, errors.New("unapproved relay TLS identity") }
+			c, err := policy.DialContext(ctx, network, addr)
 			if err == nil && underlyingOut != nil {
 				*underlyingOut = c
 			}
@@ -133,5 +144,6 @@ func httpClientNbDialer(serverName string, underlyingOut *net.Conn) *http.Client
 
 	return &http.Client{
 		Transport: customTransport,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("relay redirects prohibited") },
 	}
 }
