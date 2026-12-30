@@ -1,0 +1,75 @@
+name: NetBird X fixed-origin transport proof
+on:
+  push:
+    branches: ['candidate/rwx-fixed-origin-transport-89700ee']
+    paths: ['.github/workflows/rwx-fixed-origin-transport.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify branch inputs and compile lab tests
+        env:
+          GOTOOLCHAIN: go1.27.4
+          CGO_ENABLED: '0'
+          GOFLAGS: '-mod=readonly'
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD^)" = dd0b330af3b8062071ee4738da8293de7604b937
+          test "$(git rev-parse HEAD:shared/rwxorigin/policy.go)" = 64ee26925debb113488605ec9afa186264419ccd
+          test "$(git rev-parse HEAD:shared/rwxorigin/config.go)" = 01e333429e2673fd7ff95d8322068ae0a9da5f4d
+          test "$(git diff --name-only f706cd1b1a62305a48491ac62c6c6f4de2a1ddc7 HEAD)" = "$(printf '%s\n' .github/workflows/rwx-fixed-origin-transport.yml client/grpc/dialer.go client/grpc/dialer_generic.go client/grpc/rwx_origin_lab_test.go client/internal/connect.go client/internal/engine.go shared/relay/client/dialer/quic/quic.go shared/relay/client/dialer/ws/rwx_origin_lab_test.go shared/relay/client/dialer/ws/ws.go | sort)"
+          test "$(go env GOVERSION)" = go1.27.4
+          go test -c -tags rwx_origin_lab -o "$RUNNER_TEMP/rwx-policy.test" ./shared/rwxorigin
+          go test -c -tags rwx_origin_lab -o "$RUNNER_TEMP/rwx-grpc.test" ./client/grpc
+          go test -c -tags rwx_origin_lab -o "$RUNNER_TEMP/rwx-relay.test" ./shared/relay/client/dialer/ws
+          # Whole client compilation verifies the integration against current types.
+          go build -trimpath -buildvcs=true -ldflags '-s -w' -o "$RUNNER_TEMP/netbird-fixed-origin-proof" ./client
+          git diff --exit-code -- go.mod go.sum
+      - name: Authenticate synthetic gRPC and WebSocket endpoints in no-egress namespace
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          ns="rwx-proof-${GITHUB_RUN_ID}"
+          cleanup() { sudo ip netns delete "$ns" || true; }
+          trap cleanup EXIT
+          sudo ip netns add "$ns"
+          sudo ip -n "$ns" link set lo up
+          # Synthetic public-looking address exists ONLY on this isolated loopback.
+          sudo ip -n "$ns" addr add 8.8.4.4/32 dev lo
+          test "$(sudo ip -n "$ns" -o link show | wc -l)" -eq 1
+          test -z "$(sudo ip -n "$ns" route show default)"
+          test -z "$(sudo ip -n "$ns" -6 route show default)"
+          sudo ip netns exec "$ns" sysctl -q -w net.ipv4.ip_unprivileged_port_start=0
+          mkdir -p "$RUNNER_TEMP/rwx-transport-home"
+          for testfile in rwx-policy.test rwx-grpc.test rwx-relay.test; do
+            sudo ip netns exec "$ns" runuser -u "$(id -un)" -- env -i HOME="$RUNNER_TEMP/rwx-transport-home" PATH=/usr/bin:/bin timeout 60 "$RUNNER_TEMP/$testfile" -test.v -test.run '^TestRWX' | tee "$RUNNER_TEMP/$testfile.log"
+          done
+          grep -F ACTUAL_PINNED_TLS_GRPC_MANAGEMENT_SIGNAL_HANDSHAKE_PROOF_PASS "$RUNNER_TEMP/rwx-grpc.test.log"
+          grep -F ACTUAL_PINNED_TLS_WEBSOCKET_RELAY_HANDSHAKE_PROOF_PASS "$RUNNER_TEMP/rwx-relay.test.log"
+          grep -F 'PASS: TestRWXConfiguredProxyRefusesControl' "$RUNNER_TEMP/rwx-grpc.test.log"
+          grep -F 'PASS: TestRWXConfiguredProxyRefusesRelay' "$RUNNER_TEMP/rwx-relay.test.log"
+          echo SYNTHETIC_FIXED_ORIGIN_TRANSPORT_PROOF_PASS
+          echo NO_SERVICE_ACTIVATION_OR_ENROLLMENT_PERFORMED
+      - name: Retain lab-only executable and provenance
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/rwx-fixed-origin-lab-89700ee"
+          mkdir "$out"
+          cp "$RUNNER_TEMP/netbird-fixed-origin-proof" "$out/"
+          go version -m "$out/netbird-fixed-origin-proof" > "$out/build-info.txt"
+          printf '%s\n' 'Lab-only fixed-origin transport proof; not release qualified, not a replacement for the existing RC11 pinned artifact. No installation or peer registration tested.' > "$out/PROVENANCE.txt"
+          (cd "$out"; sha256sum netbird-fixed-origin-proof > SHA256SUMS; sha256sum -c SHA256SUMS; cat SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rwx-fixed-origin-transport-proof-89700ee-linux-amd64
+          path: ${{ runner.temp }}/rwx-fixed-origin-lab-89700ee/
+          if-no-files-found: error
+          retention-days: 7
