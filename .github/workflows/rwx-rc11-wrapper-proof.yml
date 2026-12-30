@@ -15,6 +15,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 2
           path: lab
       - name: Checkout authorized new fork source for disposable test manager
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -51,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(git -C lab rev-parse HEAD^)" = 2695bbe4af6dc0665d4f161cab071825b38c4d8a
+          test "$(git -C lab rev-parse HEAD^)" = d8e9d9f4a4d382f02680826f6247301b0a2e51c8
           test "$(git -C manager-source rev-parse HEAD)" = 89700ee97a9bfa7c8ab9b8ea953b0a028834d7f5
           test "$(git -C installer rev-parse HEAD)" = f66129d35c0b907ecf11b5d51793b9ba0bc3fccc
           test "$(git -C installer rev-parse HEAD:src/modules/ops_netbird_fixed_runtime.py)" = d4ee041dad3cdf6006a30a8cc3aed96b1b790cd7
