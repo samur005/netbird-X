@@ -15,6 +15,7 @@ import (
 	nbnet "github.com/netbirdio/netbird/client/net"
 	"github.com/netbirdio/netbird/client/net/connectproxy"
 	"github.com/netbirdio/netbird/client/netevents/sweep"
+	"github.com/netbirdio/netbird/shared/rwxorigin"
 )
 
 // Sweeper registers in-flight dials for the network change sweep.
@@ -61,7 +62,14 @@ func WithDialHooks(sweeper Sweeper, keepAlive *TCPKeepAlive) grpc.DialOption {
 }
 
 func dialContext(ctx context.Context, addr string) (net.Conn, error) {
-	return connectproxy.DialContext(ctx, dialDirect, "tcp", addr)
+	// This proof build never silently bypasses an explicitly configured proxy.
+	if connectproxy.Configured() {
+		return nil, fmt.Errorf("fixed-origin proof does not support a configured proxy")
+	}
+	policy, err := rwxorigin.FromEnvironment()
+	if err != nil { return nil, err }
+	if err := policy.CheckGRPC(addr, true); err != nil { return nil, err }
+	return policy.DialContext(ctx, "tcp", addr)
 }
 
 func dialDirect(ctx context.Context, network, addr string) (net.Conn, error) {
