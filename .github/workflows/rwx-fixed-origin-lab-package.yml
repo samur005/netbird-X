@@ -1,0 +1,46 @@
+name: Preserve verified NetBird X lab package
+on:
+  push:
+    branches: ['candidate/rwx-fixed-origin-lab-package-89700ee']
+    paths: ['.github/workflows/rwx-fixed-origin-lab-package.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  package:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - name: Retrieve exact artifact from successful transport proof
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: rwx-fixed-origin-transport-proof-89700ee-linux-amd64
+          run-id: 52756797896
+          github-token: ${{ github.token }}
+          path: binary
+      - name: Verify and archive only the lab binary
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REPOSITORY" = samur005/netbird-X
+          test "$(sha256sum binary/netbird-fixed-origin-proof | cut -d' ' -f1)" = c483da5d65193d3eb4576907348fc9cf8f71751be4e1225e2bf886005c5a199e
+          mkdir -m 755 stage dist
+          install -m 755 binary/netbird-fixed-origin-proof stage/netbird-fixed-origin-proof
+          printf '%s\\n' 'LAB ONLY. Not approved for production deployment or automatic network changes.' 'Source commit: 553c052f9e4ea4a726a59c501733a95cd180f473' 'Transport proof run: 52756797896' 'Synthetic lifecycle proof run: 52759758980' 'Binary SHA256: c483da5d65193d3eb4576907348fc9cf8f71751be4e1225e2bf886005c5a199e' > stage/PROVENANCE.txt
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C stage -cf - netbird-fixed-origin-proof PROVENANCE.txt | gzip -n >dist/netbird-x-fixed-origin-lab-linux-amd64.tar.gz
+          (cd dist; sha256sum netbird-x-fixed-origin-lab-linux-amd64.tar.gz >netbird-x-fixed-origin-lab-linux-amd64.tar.gz.sha256)
+          test "$(tar -xOzf dist/netbird-x-fixed-origin-lab-linux-amd64.tar.gz netbird-fixed-origin-proof | sha256sum | cut -d' ' -f1)" = c483da5d65193d3eb4576907348fc9cf8f71751be4e1225e2bf886005c5a199e
+      - name: Preserve independently labeled prerelease, never latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=rwx-fixed-origin-lab-553c052-linux-amd64
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo EXISTING_RELEASE_STOP; exit 1; fi
+          gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target 553c052f9e4ea4a726a59c501733a95cd180f473 --prerelease --latest=false --title 'NetBird X fixed-origin laboratory candidate (amd64)' --notes 'Synthetic transport and lifecycle verified, laboratory use only. No production deployment approval. Existing releases and installer gates remain unchanged. Source 553c052f9e4ea4a726a59c501733a95cd180f473; lifecycle run 52759758980.'
+          mkdir verified
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir verified
+          (cd verified; sha256sum -c netbird-x-fixed-origin-lab-linux-amd64.tar.gz.sha256)
+          cmp dist/netbird-x-fixed-origin-lab-linux-amd64.tar.gz verified/netbird-x-fixed-origin-lab-linux-amd64.tar.gz
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft,tagName,url --jq '.'
+          echo EXACT_LAB_PACKAGE_RELEASE_VERIFIED
