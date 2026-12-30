@@ -49,6 +49,7 @@ import (
 	mgm "github.com/netbirdio/netbird/shared/management/client"
 	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
 	"github.com/netbirdio/netbird/shared/relay/auth/hmac"
+	"github.com/netbirdio/netbird/shared/rwxorigin"
 	relayClient "github.com/netbirdio/netbird/shared/relay/client"
 	signal "github.com/netbirdio/netbird/shared/signal/client"
 	"github.com/netbirdio/netbird/util"
@@ -363,6 +364,11 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan 
 			cancel()
 		}()
 
+		policy, err := rwxorigin.FromEnvironment()
+		if err != nil { return wrapErr(err) }
+		if !c.config.ForceRelayInEffect() || !c.config.DisableDNS || !c.config.DisableClientRoutes || !c.config.DisableServerRoutes || util.ReturnBoolWithDefaultFalse(c.config.RemoteJobsAllowed) {
+			return wrapErr(fmt.Errorf("fixed-origin mode requires force relay, disabled DNS/routes and remote jobs"))
+		}
 		log.Debugf("connecting to the Management service %s", c.config.ManagementURL.Host)
 		mgmClient, err := mgm.NewClient(engineCtx, c.config.ManagementURL.Host, myPrivateKey, mgmTlsEnabled,
 			mgm.WithNetEvents(c.netMgr), c.config.ManagementAuthKeyOption())
@@ -411,6 +417,9 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan 
 			}
 			return wrapErr(err)
 		}
+		safeCfg, err := policy.SanitizeConfig(loginResp.GetNetbirdConfig(), true)
+		if err != nil { return wrapErr(err) }
+		loginResp.NetbirdConfig = safeCfg
 		c.clientMetrics.RecordLoginDuration(engineCtx, time.Since(loginStarted), true)
 		c.statusRecorder.MarkManagementConnected()
 
@@ -460,6 +469,7 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan 
 		relayURLs, token := parseRelayInfo(loginResp)
 		if override, ok := peer.OverrideRelayURLs(); ok {
 			log.Infof("overriding relay URLs from %s: %v", peer.EnvKeyNBHomeRelayServers, override)
+			if err := policy.ValidateRelayURLs(override); err != nil { return wrapErr(err) }
 			relayURLs = override
 		}
 		peerConfig := loginResp.GetPeerConfig()
