@@ -1,0 +1,56 @@
+name: NetBird X independent client candidate
+on:
+  push:
+    branches: ['candidate/rwx-netbird-fork-build-89700ee']
+    paths: ['.github/workflows/rwx-client-candidate.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout authorized fork revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 89700ee97a9bfa7c8ab9b8ea953b0a028834d7f5
+          persist-credentials: false
+          path: source
+      - name: Build and verify independent Linux amd64 development candidate
+        working-directory: source
+        env:
+          GOTOOLCHAIN: go1.27.4
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+          GOFLAGS: '-mod=readonly'
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = 89700ee97a9bfa7c8ab9b8ea953b0a028834d7f5
+          test -z "$(git status --porcelain)"
+          test "$(go env GOVERSION)" = go1.27.4
+          out="$RUNNER_TEMP/netbird-x-candidate-89700ee"
+          mkdir -p "$out"
+          go test -timeout 2m ./version
+          go build -trimpath -buildvcs=true -ldflags '-s -w' -o "$out/netbird-x-candidate-amd64" ./client
+          go build -trimpath -buildvcs=true -ldflags '-s -w' -o "$RUNNER_TEMP/netbird-x-candidate-repeat" ./client
+          cmp "$out/netbird-x-candidate-amd64" "$RUNNER_TEMP/netbird-x-candidate-repeat"
+          go mod verify
+          test -z "$(git status --porcelain)"
+          file "$out/netbird-x-candidate-amd64" | tee "$out/file-info.txt"
+          grep -q 'ELF 64-bit.*x86-64' "$out/file-info.txt"
+          go version -m "$out/netbird-x-candidate-amd64" > "$out/build-info.txt"
+          grep -F 'vcs.revision=89700ee97a9bfa7c8ab9b8ea953b0a028834d7f5' "$out/build-info.txt"
+          grep -F 'vcs.modified=false' "$out/build-info.txt"
+          cp LICENSE "$out/LICENSE"
+          printf '%s\n' 'Unmodified authorized fork source: samur005/netbird-X @ 89700ee97a9bfa7c8ab9b8ea953b0a028834d7f5' 'Development candidate; not the historical fixed-origin artifact, not release-qualified; no installation, JOIN or network changes tested.' > "$out/PROVENANCE.txt"
+          (cd "$out"; sha256sum netbird-x-candidate-amd64 > SHA256SUMS; sha256sum -c SHA256SUMS; cat SHA256SUMS)
+          echo CANDIDATE_BUILD_REPEAT_IDENTICAL
+      - name: Save candidate artifact without publishing a release
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: netbird-x-candidate-89700ee-linux-amd64
+          path: ${{ runner.temp }}/netbird-x-candidate-89700ee/
+          if-no-files-found: error
+          retention-days: 7
