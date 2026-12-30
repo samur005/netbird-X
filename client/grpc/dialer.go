@@ -2,19 +2,18 @@ package grpc
 
 import (
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"fmt"
 	"runtime"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
-	log "github.com/sirupsen/logrus"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 
+	"github.com/netbirdio/netbird/client/net/connectproxy"
+	"github.com/netbirdio/netbird/shared/rwxorigin"
 	"github.com/netbirdio/netbird/util/embeddedroots"
 )
 
@@ -29,19 +28,18 @@ func Backoff(ctx context.Context) backoff.BackOff {
 // CreateConnection creates a gRPC client connection with the appropriate transport options.
 // The component parameter specifies the WebSocket proxy component path (e.g., "/management", "/signal").
 func CreateConnection(ctx context.Context, addr string, tlsEnabled bool, component string, extraOpts ...grpc.DialOption) (*grpc.ClientConn, error) {
-	transportOption := grpc.WithTransportCredentials(insecure.NewCredentials())
-	// for js, the outer websocket layer takes care of tls
-	if tlsEnabled && runtime.GOOS != "js" {
-		certPool, err := x509.SystemCertPool()
-		if err != nil || certPool == nil {
-			log.Debugf("System cert pool not available; falling back to embedded cert, error: %v", err)
-			certPool = embeddedroots.Get()
-		}
-
-		transportOption = grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
-			RootCAs: certPool,
-		}))
+	policy, err := rwxorigin.FromEnvironment()
+	if err != nil { return nil, err }
+	if runtime.GOOS != "linux" || (component != "/management" && component != "/signal") {
+		return nil, fmt.Errorf("fixed-origin control component unsupported")
 	}
+	if connectproxy.Configured() {
+		return nil, fmt.Errorf("fixed-origin proof does not support a configured proxy")
+	}
+	if err := policy.CheckGRPC(addr, tlsEnabled); err != nil { return nil, err }
+	certPool, err := x509.SystemCertPool()
+	if err != nil || certPool == nil { certPool = embeddedroots.Get() }
+	transportOption := grpc.WithTransportCredentials(credentials.NewTLS(policy.TLS(certPool)))
 
 	connCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -56,8 +54,9 @@ func CreateConnection(ctx context.Context, addr string, tlsEnabled bool, compone
 		}),
 	}
 	opts = append(opts, extraOpts...)
+	opts = append(opts, transportOption, grpc.WithAuthority(policy.Host()))
 
-	conn, err := grpc.DialContext(connCtx, addr, opts...)
+	conn, err := grpc.DialContext(connCtx, "passthrough:///"+policy.Authority(), opts...)
 	if err != nil {
 		return nil, fmt.Errorf("dial context: %w", err)
 	}
