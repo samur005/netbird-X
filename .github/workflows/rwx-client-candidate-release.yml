@@ -1,0 +1,77 @@
+name: Preserve verified NetBird X candidate prerelease
+on:
+  push:
+    branches: ['candidate/rwx-netbird-fork-build-89700ee']
+    paths: ['.github/workflows/rwx-client-candidate-release.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Fetch exact build artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: netbird-x-candidate-89700ee-linux-amd64
+          run-id: 52746511341
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify and preserve candidate in Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REPOSITORY" = samur005/netbird-X
+          rev=89700ee97a9bfa7c8ab9b8ea953b0a028834d7f5
+          tag=rwx-candidate-89700ee-linux-amd64
+          archive=netbird-x-candidate-89700ee-linux-amd64.tar.gz
+          sha=47ca82ae0357d3f7e0ae7c4520d4b18d9d7bd59f8f6c624288cf063c093d5358
+          cd candidate
+          for p in netbird-x-candidate-amd64 SHA256SUMS PROVENANCE.txt build-info.txt LICENSE file-info.txt; do test -f "$p"; test ! -L "$p"; done
+          printf '%s  %s\n' "$sha" netbird-x-candidate-amd64 | sha256sum -c
+          grep -F "vcs.revision=$rev" build-info.txt
+          grep -F 'vcs.modified=false' build-info.txt
+          grep -F 'Development candidate; not the historical fixed-origin artifact' PROVENANCE.txt
+          chmod 755 netbird-x-candidate-amd64
+          tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner -cf - LICENSE PROVENANCE.txt SHA256SUMS build-info.txt file-info.txt netbird-x-candidate-amd64 | gzip -n > "$RUNNER_TEMP/$archive"
+          cd "$RUNNER_TEMP"
+          sha256sum "$archive" > "$archive.sha256"
+          sha256sum -c "$archive.sha256"
+          mkdir -p verify-candidate
+          tar -xzf "$archive" -C verify-candidate
+          (cd verify-candidate; printf '%s  %s\n' "$sha" netbird-x-candidate-amd64 | sha256sum -c)
+          # Never overwrite an existing release or tag.
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo EXISTING_RELEASE_STOP; exit 1; fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then echo EXISTING_TAG_STOP; exit 1; fi
+          cat > notes.md <<'EOF'
+          Experimental unmodified NetBird X Linux amd64 development candidate, built from commit 89700ee97a9bfa7c8ab9b8ea953b0a028834d7f5.
+          
+          - Two identical build outputs; version tests and module checks passed.
+          - Verified binary SHA-256: 47ca82ae0357d3f7e0ae7c4520d4b18d9d7bd59f8f6c624288cf063c093d5358.
+          - [Build evidence](https://github.com/samur005/netbird-X/actions/runs/52746511341).
+          - [Offline CLI checks](https://github.com/samur005/netbird-X/actions/runs/52752419744) passed without launching a service or enrolling any peer.
+          
+          Not the historical fixed-origin RC11 artifact. The custom fixed-host/fixed-IP support required by that integration is absent in this source. This prerelease is not latest, not qualified for automatic enrollment, and must not be substituted into the RC11 artifact slot.
+          EOF
+          gh release create "$tag" "$archive" "$archive.sha256" -R "$GITHUB_REPOSITORY" --target "$rev" --draft --prerelease --latest=false --title 'NetBird X candidate 89700ee (Linux amd64)' --notes-file notes.md
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets,targetCommitish > candidate-release.json
+          python3 - "$archive" <<'PY'
+          import json, sys
+          a=json.load(open('candidate-release.json'))
+          assert a['isDraft'] and a['isPrerelease']
+          assert a['targetCommitish']=='89700ee97a9bfa7c8ab9b8ea953b0a028834d7f5'
+          assert {x['name'] for x in a['assets']}=={sys.argv[1],sys.argv[1]+'.sha256'}
+          assert all(x['size']>0 for x in a['assets'])
+          PY
+          mkdir upload-check
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" --pattern "$archive" --pattern "$archive.sha256" --dir upload-check
+          (cd upload-check; sha256sum -c "$archive.sha256")
+          cmp "$archive" "upload-check/$archive"
+          cmp "$archive.sha256" "upload-check/$archive.sha256"
+          gh release edit "$tag" -R "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" --json url,isDraft,isPrerelease,assets
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha
+          echo VERIFIED_CANDIDATE_PRERELEASE_PUBLISHED
