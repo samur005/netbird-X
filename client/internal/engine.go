@@ -76,6 +76,7 @@ import (
 	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
 	types "github.com/netbirdio/netbird/shared/management/types"
 	"github.com/netbirdio/netbird/shared/netiputil"
+	"github.com/netbirdio/netbird/shared/rwxorigin"
 	auth "github.com/netbirdio/netbird/shared/relay/auth/hmac"
 	relayClient "github.com/netbirdio/netbird/shared/relay/client"
 	signal "github.com/netbirdio/netbird/shared/signal/client"
@@ -1303,6 +1304,11 @@ func (e *Engine) updateNetbirdConfig(wCfg *mgmProto.NetbirdConfig) error {
 		return nil
 	}
 
+	policy, err := rwxorigin.FromEnvironment()
+	if err != nil { return err }
+	safeCfg, err := policy.SanitizeConfig(wCfg, false)
+	if err != nil { return err }
+	wCfg = safeCfg
 	// Before the steps that can fail, so a bad TURN or flow entry does not keep a stale token.
 	e.signal.UpdateAuthToken(wCfg.GetAuthToken())
 
@@ -1378,6 +1384,9 @@ func (e *Engine) handleRelayUpdate(update *mgmProto.RelayConfig, authToken []byt
 		urls := update.Urls
 		if override, ok := peer.OverrideRelayURLs(); ok {
 			log.Infof("overriding relay URLs from %s: %v", peer.EnvKeyNBHomeRelayServers, override)
+			policy, err := rwxorigin.FromEnvironment()
+			if err != nil { return err }
+			if err := policy.ValidateRelayURLs(override); err != nil { return err }
 			urls = override
 		}
 		e.relayManager.UpdateServerURLs(urls)
