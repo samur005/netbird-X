@@ -1,0 +1,105 @@
+name: NetBird X RC11 complete synthetic lifecycle
+on:
+  push:
+    branches: ['candidate/rwx-rc11-lifecycle-proof-89700ee']
+    paths: ['.github/workflows/rwx-rc11-lifecycle-proof.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  wrapper:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout lab preparation
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          path: lab
+      - name: Checkout authorized new fork source for disposable test manager
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 89700ee97a9bfa7c8ab9b8ea953b0a028834d7f5
+          persist-credentials: false
+          path: manager-source
+      - name: Checkout verified RC11 lab module from user's installer repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: samur005/remnawave-reverse-proxy-X
+          ref: f66129d35c0b907ecf11b5d51793b9ba0bc3fccc
+          persist-credentials: false
+          path: installer
+      - name: Checkout prior isolated wrapper harness
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: samur005/remnawave-reverse-proxy-X
+          ref: 66880bd282de8a23cbbe1c17f97a66fc48316fd4
+          persist-credentials: false
+          path: fixture
+      - name: Retrieve exact new fixed-origin proof binary
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: rwx-fixed-origin-transport-proof-89700ee-linux-amd64
+          run-id: 52756797896
+          github-token: ${{ github.token }}
+          path: binary
+      - name: Verify inputs and build isolated test manager
+        env:
+          GOTOOLCHAIN: go1.27.4
+          GOFLAGS: '-mod=readonly'
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git -C lab rev-parse HEAD^)" = 81f8fa6dea4a27112e6164c054f3da2c9e43b897
+          test "$(git -C manager-source rev-parse HEAD)" = 89700ee97a9bfa7c8ab9b8ea953b0a028834d7f5
+          test "$(git -C installer rev-parse HEAD)" = f66129d35c0b907ecf11b5d51793b9ba0bc3fccc
+          test "$(git -C installer rev-parse HEAD:src/modules/ops_netbird_fixed_runtime.py)" = d4ee041dad3cdf6006a30a8cc3aed96b1b790cd7
+          test "$(git -C fixture rev-parse HEAD)" = 66880bd282de8a23cbbe1c17f97a66fc48316fd4
+          test "$(git -C fixture rev-parse HEAD:qualification/netbird-fixed-runtime/lifecycle.sh)" = ad319b5c100406e04112cb102b96f9a678348546
+          printf '%s  %s\n' c483da5d65193d3eb4576907348fc9cf8f71751be4e1225e2bf886005c5a199e binary/netbird-fixed-origin-proof | sha256sum -c
+          chmod 700 binary/netbird-fixed-origin-proof
+          python3 lab/qualification/rc11-wrapper/prepare-full-lab.py installer/src/modules/ops_netbird_fixed_runtime.py fixture/qualification/netbird-fixed-runtime/lifecycle.sh "$RUNNER_TEMP/rwx-rc11-lab"
+          bash -n "$RUNNER_TEMP/rwx-rc11-lab/synthetic-lifecycle-proof.sh"
+          python3 -m py_compile "$RUNNER_TEMP/rwx-rc11-lab/ops_netbird_fixed_runtime.py" lab/qualification/rc11-wrapper/fixture-artifact-preflight.py
+          (cd manager-source; test "$(go env GOVERSION)" = go1.27.4; go build -trimpath -o "$RUNNER_TEMP/netbird-test-manager" ./combined; git diff --exit-code -- go.mod go.sum)
+      - name: Install pinned stock package on disposable runner without starting default service
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          ! systemctl is-active --quiet netbird.service
+          deb="$RUNNER_TEMP/netbird-stock.deb"
+          curl --proto '=https' --proto-redir '=https' -fLsS --max-time 60 https://pkgs.netbird.io/debian/pool/netbird_0.86.1_linux_amd64.deb -o "$deb"
+          printf '%s  %s\n' 47dcf7ed896bcc85e1536a5313a87ac82411ad7ec95d5d33a46f61eff21c2e82 "$deb" | sha256sum -c
+          sudo systemctl mask --runtime netbird.service
+          sudo unshare --net -- dpkg --install "$deb" >/dev/null
+          ! systemctl is-active --quiet netbird.service
+          sudo systemctl unmask --runtime netbird.service
+          sudo systemctl stop netbird.service
+          ! systemctl is-active --quiet netbird.service
+          test "$(dpkg-query -W -f='${Version}' netbird)" = 0.86.1
+      - name: Verify full synthetic two-peer lifecycle with no external uplink
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          command -v tcpdump >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq tcpdump; }
+          client="$PWD/binary/netbird-fixed-origin-proof"
+          helper="$PWD/lab/qualification/rc11-wrapper/fixture-artifact-preflight.py"
+          proof="$RUNNER_TEMP/rwx-rc11-lab"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$proof/synthetic-lifecycle-proof.sh" "$client" "$RUNNER_TEMP/netbird-test-manager" "$proof" "$helper" | tee "$RUNNER_TEMP/rwx-lifecycle.log"
+          for label in absent bad-hash symlink hardlink broad-mode parent-mode wrong-owner; do grep -Fx "ARTIFACT_PREFLIGHT_REJECT_PASS $label" "$RUNNER_TEMP/rwx-lifecycle.log"; done
+          grep -Fx ARTIFACT_EXACT_LOCAL_PLACEMENT_PASS "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx 'ACTUAL_PEER_MANAGEMENT_SIGNAL_ROUTES_PASS rwx-nb-p1' "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx 'ACTUAL_PEER_MANAGEMENT_SIGNAL_ROUTES_PASS rwx-nb-p2' "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx ACTUAL_TWO_UNIQUE_SETUP_KEY_REGISTRATIONS_PASS "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx ACTUAL_TWO_PEER_TLS_WEBSOCKET_RELAY_OVERLAY_TCP_PASS "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx 'ACTUAL_FORCE_RELAY_NO_STUN_PACKETS_PASS 0' "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx ACTUAL_RECONNECT_NO_REREGISTRATION_PASS "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx ACTUAL_SYSTEMD_CGROUP_RESTART_RELAY_IDENTITY_PASS "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx ACTUAL_FOREIGN_ADVERTISED_STUN_FAIL_CLOSED_PASS "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx ACTUAL_WRONG_TLS_IDENTITY_FAIL_CLOSED_PASS "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx ACTUAL_FIXED_RUNTIME_ROLLBACK_PASS "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx ACTUAL_CUSTOM_CLIENT_CGROUP_FULL_LIFECYCLE_PASS "$RUNNER_TEMP/rwx-lifecycle.log"
+          ! systemctl is-active --quiet netbird.service
+          echo NEW_FORK_RC11_SYNTHETIC_LIFECYCLE_PASS
