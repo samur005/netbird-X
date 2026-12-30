@@ -14,6 +14,7 @@ import (
 	nbnet "github.com/netbirdio/netbird/client/net"
 	nbRelay "github.com/netbirdio/netbird/shared/relay"
 	"github.com/netbirdio/netbird/shared/relay/client/dialer"
+	"github.com/netbirdio/netbird/shared/rwxorigin"
 	quictls "github.com/netbirdio/netbird/shared/relay/tls"
 )
 
@@ -31,6 +32,10 @@ func (d Dialer) DatagramSized() {
 }
 
 func (d Dialer) Dial(ctx context.Context, address, serverName string) (dialer.Conn, error) {
+	if rwxorigin.FixedModeEnabled() {
+		if _, err := rwxorigin.FromEnvironment(); err != nil { return nil, err }
+		return nil, errors.New("fixed-origin mode uses authenticated TLS WebSocket relay only")
+	}
 	quicURL, err := prepareURL(address)
 	if err != nil {
 		return nil, err
