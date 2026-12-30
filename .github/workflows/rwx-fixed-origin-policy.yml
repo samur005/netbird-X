@@ -1,0 +1,37 @@
+name: NetBird X fixed-origin policy qualification
+on:
+  push:
+    branches: ['candidate/rwx-fixed-origin-policy-89700ee']
+    paths: ['.github/workflows/rwx-fixed-origin-policy.yml']
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm exact fork and isolated policy-only scope
+        env:
+          GOTOOLCHAIN: go1.27.4
+          CGO_ENABLED: '0'
+          GOFLAGS: '-mod=readonly'
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD^)" = 3edeeae5ac04a6640a97bb4e67ae5b22969f3ec4
+          test "$(git rev-parse HEAD:shared/rwxorigin/policy.go)" = 64ee26925debb113488605ec9afa186264419ccd
+          test "$(git rev-parse HEAD:shared/rwxorigin/config.go)" = 01e333429e2673fd7ff95d8322068ae0a9da5f4d
+          test "$(git rev-parse HEAD:shared/rwxorigin/labfixture.go)" = e99c4d70a699f2a697b522f69b9e4f5046682d83
+          test "$(git rev-parse HEAD:shared/rwxorigin/policy_test.go)" = 48b818c1487b19f9b0e6c6f17f810ec7224e5755
+          test -z "$(git diff --name-only 89700ee97a9bfa7c8ab9b8ea953b0a028834d7f5 HEAD | grep -v -E '^shared/rwxorigin/|^\.github/workflows/rwx-fixed-origin-policy.yml$')"
+          test "$(go env GOVERSION)" = go1.27.4
+          go test -c -tags rwx_origin_lab -o "$RUNNER_TEMP/rwx-policy.test" ./shared/rwxorigin
+          mkdir -p "$RUNNER_TEMP/rwx-policy-home"
+          sudo unshare --net -- runuser -u "$(id -un)" -- env -i HOME="$RUNNER_TEMP/rwx-policy-home" PATH=/usr/bin:/bin timeout 30 "$RUNNER_TEMP/rwx-policy.test" -test.v
+          git diff --exit-code -- go.mod go.sum
+          echo POLICY_COMPATIBLE_WITH_PINNED_NETBIRD_X_SOURCE
+          echo NO_TRANSPORT_WIRING_OR_ENROLLMENT_PERFORMED
